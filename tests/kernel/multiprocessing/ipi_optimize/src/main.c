@@ -30,6 +30,10 @@ static uint32_t ipi_count[CONFIG_MP_MAX_NUM_CPUS];
 static struct k_spinlock ipilock;
 static atomic_t busy_started;
 static volatile bool alt_thread_done;
+static atomic_t alt_started;
+static atomic_t batch_started;
+static atomic_t batch_release;
+static K_EVENT_DEFINE(batch_event);
 
 static K_SEM_DEFINE(sem, 0, 1);
 
@@ -120,8 +124,32 @@ static void pending_thread_entry(void *p1, void *p2, void *p3)
 	int  key;
 
 	k_sem_take(&sem, K_FOREVER);
+	atomic_set(&alt_started, 1);
 
 	while (!alt_thread_done) {
+		key = arch_irq_lock();
+		arch_spin_relax();
+		arch_irq_unlock(key);
+	}
+}
+
+static void batch_thread_entry(void *p1, void *p2, void *p3)
+{
+	uint32_t id;
+	int key;
+
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+
+	k_event_wait(&batch_event, BIT(0), false, K_FOREVER);
+
+	key = arch_irq_lock();
+	id = _current_cpu->id;
+	arch_irq_unlock(key);
+	atomic_or(&batch_started, BIT(id));
+
+	while (atomic_get(&batch_release) == 0) {
 		key = arch_irq_lock();
 		arch_spin_relax();
 		arch_irq_unlock(key);
@@ -264,6 +292,104 @@ ZTEST(ipi, test_arch_sched_directed_ipi)
 	}
 }
 #endif
+
+/**
+ * Verify that a single wakeup targeting idle CPUs sends exactly one IPI.
+ */
+ZTEST(ipi, test_idle_thread_wakes_one_cpu)
+{
+	uint32_t set[CONFIG_MP_MAX_NUM_CPUS];
+	uint32_t id;
+	uint32_t total = 0U;
+	int key;
+	int priority = k_thread_priority_get(k_current_get());
+
+	atomic_clear(&alt_started);
+	alt_thread_create(priority + 1, "Idle");
+
+	key = arch_irq_lock();
+	id = _current_cpu->id;
+	arch_irq_unlock(key);
+
+	clear_ipi_counts();
+	k_sem_give(&sem);
+	zassert_true(WAIT_FOR(atomic_get(&alt_started) != 0,
+				WAIT_FOR_IPIS_US, k_busy_wait(10)),
+		     "Timed out waiting for idle target thread.\n");
+	get_ipi_counts(set, CONFIG_MP_MAX_NUM_CPUS);
+	alt_thread_done = true;
+
+	for (unsigned int i = 0; i < CONFIG_MP_MAX_NUM_CPUS; i++) {
+		if (i != id) {
+			total += set[i];
+		}
+	}
+
+	zassert_equal(total, 1U, "Expected one idle wake IPI, got %u", total);
+	zassert_equal(set[id], 0U, "Current CPU got %u IPI(s)", set[id]);
+}
+
+/**
+ * Verify that simultaneous wakeups sharing one previous CPU reserve distinct
+ * idle targets instead of collapsing onto one directed IPI.
+ */
+ZTEST(ipi, test_batch_wake_reserves_distinct_idle_cpus)
+{
+	uint32_t set[CONFIG_MP_MAX_NUM_CPUS];
+	uint32_t expected_mask;
+	uint32_t id;
+	uint32_t ipi_total = 0U;
+	int key;
+	int priority = k_thread_priority_get(k_current_get());
+	int previous_cpu;
+
+	key = arch_irq_lock();
+	id = _current_cpu->id;
+	arch_irq_unlock(key);
+	previous_cpu = (id + 1U) % CONFIG_MP_MAX_NUM_CPUS;
+
+	atomic_clear(&batch_started);
+	atomic_clear(&batch_release);
+	k_event_clear(&batch_event, UINT32_MAX);
+
+	for (unsigned int i = 0; i < NUM_THREADS; i++) {
+		k_thread_create(&thread[i], stack[i], STACK_SIZE,
+				batch_thread_entry, NULL, NULL, NULL,
+				priority + 1, 0, K_FOREVER);
+		zassert_ok(k_thread_cpu_pin(&thread[i], previous_cpu));
+		k_thread_start(&thread[i]);
+		zassert_true(WAIT_FOR(z_is_thread_pending(&thread[i]),
+					WAIT_FOR_THREAD_PENDING_US, k_msleep(1)),
+			     "Batch thread %u did not pend", i);
+		zassert_ok(k_thread_cpu_mask_enable_all(&thread[i]));
+	}
+
+	key = arch_irq_lock();
+	id = _current_cpu->id;
+	arch_irq_unlock(key);
+	expected_mask = IPI_ALL_CPUS_MASK ^ BIT(id);
+
+	clear_ipi_counts();
+	k_event_set(&batch_event, BIT(0));
+	zassert_true(WAIT_FOR((((uint32_t)atomic_get(&batch_started)) &
+				expected_mask) == expected_mask,
+				WAIT_FOR_IPIS_US, k_busy_wait(10)),
+		     "Batch wake only started on CPU mask 0x%x, expected 0x%x",
+		     (uint32_t)atomic_get(&batch_started), expected_mask);
+	get_ipi_counts(set, CONFIG_MP_MAX_NUM_CPUS);
+	atomic_set(&batch_release, 1);
+
+	for (unsigned int i = 0; i < CONFIG_MP_MAX_NUM_CPUS; i++) {
+		if (i != id) {
+			ipi_total += set[i];
+		}
+	}
+
+	zassert_equal(ipi_total, NUM_THREADS,
+		      "Expected %u batch wake IPIs, got %u",
+		      NUM_THREADS, ipi_total);
+	zassert_equal(set[id], 0U, "Current CPU got %u IPI(s)", set[id]);
+}
 
 /**
  * Verify that waking a thread whose priority is lower than any other
@@ -498,6 +624,9 @@ static void cleanup_threads(void *fixture)
 	alt_thread_created = false;
 
 	alt_thread_done = false;
+	atomic_clear(&alt_started);
+	atomic_clear(&batch_started);
+	atomic_set(&batch_release, 1);
 }
 
 ZTEST_SUITE(ipi, NULL, ipi_tests_setup, NULL, cleanup_threads, NULL);
