@@ -231,6 +231,11 @@ struct z_kernel {
 #if defined(CONFIG_SMP) && defined(CONFIG_SCHED_IPI_SUPPORTED)
 	/* Identify CPUs to send IPIs to at the next scheduling point */
 	atomic_t pending_ipi;
+
+	/* Idle CPUs reserved for a pending scheduling decision.
+	 * Protected by _sched_spinlock.
+	 */
+	uint32_t sched_ipi_reserved;
 #endif
 };
 

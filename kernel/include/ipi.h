@@ -24,9 +24,11 @@ void z_sched_ipi(void);
 void flag_ipi(uint32_t ipi_mask);
 void signal_pending_ipi(void);
 atomic_val_t ipi_mask_create(struct k_thread *thread);
+bool sched_ipi_current_clear(void);
 #else
 #define flag_ipi(ipi_mask) do { } while (false)
 #define signal_pending_ipi() do { } while (false)
+#define sched_ipi_current_clear() false
 #endif /* CONFIG_SMP */
 
 

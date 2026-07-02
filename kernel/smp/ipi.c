@@ -37,9 +37,17 @@ atomic_val_t ipi_mask_create(struct k_thread *thread)
 	uint32_t  id = _current_cpu->id;
 	struct k_thread *cpu_thread;
 	bool   executable_on_cpu = true;
+	int idle_cpu = -1;
+	bool single_idle = IS_ENABLED(CONFIG_SCHED_IPI_SINGLE_IDLE) &&
+			   !thread_is_metairq(thread);
 
 	for (uint32_t i = 0; i < num_cpus; i++) {
 		if (id == i) {
+			continue;
+		}
+
+		if (single_idle &&
+		    ((_kernel.sched_ipi_reserved & BIT(i)) != 0U)) {
 			continue;
 		}
 
@@ -58,6 +66,18 @@ atomic_val_t ipi_mask_create(struct k_thread *thread)
 #endif
 
 		cpu_thread = _kernel.cpus[i].current;
+		if (single_idle && executable_on_cpu &&
+		    (cpu_thread == _kernel.cpus[i].idle_thread)) {
+			if ((idle_cpu < 0) || (i == thread->base.cpu)) {
+				idle_cpu = (int)i;
+			}
+
+			if (i == thread->base.cpu) {
+				break;
+			}
+			continue;
+		}
+
 		if ((cpu_thread != NULL) &&
 		    (((z_sched_prio_cmp(cpu_thread, thread) < 0) &&
 		      (thread_is_preemptible(cpu_thread))) ||
@@ -66,7 +86,25 @@ atomic_val_t ipi_mask_create(struct k_thread *thread)
 		}
 	}
 
+	if (idle_cpu >= 0) {
+		_kernel.sched_ipi_reserved |= BIT(idle_cpu);
+		return (atomic_val_t)BIT(idle_cpu);
+	}
+
 	return (atomic_val_t)ipi_mask;
+}
+
+bool sched_ipi_current_clear(void)
+{
+	if (!IS_ENABLED(CONFIG_SCHED_IPI_SINGLE_IDLE)) {
+		return false;
+	}
+
+	uint32_t bit = BIT(_current_cpu->id);
+	bool reserved = (_kernel.sched_ipi_reserved & bit) != 0U;
+
+	_kernel.sched_ipi_reserved &= ~bit;
+	return reserved;
 }
 
 void signal_pending_ipi(void)

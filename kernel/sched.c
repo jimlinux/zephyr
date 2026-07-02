@@ -56,6 +56,8 @@ static inline void clear_halting(struct k_thread *thread)
 static ALWAYS_INLINE struct k_thread *next_up(void)
 {
 #ifdef CONFIG_SMP
+	bool sched_ipi_targeted = sched_ipi_current_clear();
+
 	if (z_is_thread_halting(_current)) {
 		/* NULL key: scheduler context, no retry possible. _current
 		 * cannot have an in-flight timeout (a running thread's
@@ -132,6 +134,19 @@ static ALWAYS_INLINE struct k_thread *next_up(void)
 	}
 
 	_current_cpu->swap_ok = false;
+
+	/* A CPU reserved by the single-idle IPI optimization may have
+	 * consumed a different thread, or may no longer be able to preempt
+	 * its current thread. Hand the remaining scheduling opportunity to
+	 * another CPU before returning from this scheduling decision.
+	 */
+	if (sched_ipi_targeted) {
+		struct k_thread *remaining = runq_best();
+
+		if (remaining != NULL) {
+			flag_ipi(ipi_mask_create(remaining));
+		}
+	}
 	return thread;
 #endif /* CONFIG_SMP */
 }

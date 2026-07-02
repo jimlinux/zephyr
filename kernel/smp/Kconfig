@@ -160,6 +160,21 @@ config IPI_OPTIMIZE
 	  would be to not issue any IPIs if the newly readied thread is of
 	  lower priority than all the threads currently executing on other CPUs.
 
+config SCHED_IPI_SINGLE_IDLE
+	bool "Send scheduling IPIs to one idle CPU"
+	default n
+	depends on IPI_OPTIMIZE && ARCH_HAS_DIRECTED_IPIS
+	help
+	  When a thread becomes ready and can execute on one or more idle CPUs,
+	  direct a scheduling IPI to just one of those CPUs. Prefer the CPU on
+	  which the thread last executed. If several threads become ready before
+	  the target CPUs schedule, reserve distinct idle CPUs for them.
+
+	  If no unreserved idle CPU is available, the existing IPI optimization
+	  behavior is retained. This preserves the redundant notification of
+	  busy CPUs while reducing unnecessary interrupts in the common idle
+	  wakeup case.
+
 config KERNEL_COHERENCE
 	bool "Place all shared data into coherent memory"
 	depends on CACHE_CAN_SAY_MEM_COHERENCE
