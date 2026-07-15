@@ -20,7 +20,7 @@ TX_SIZE = 32 * 1024
 MAP_SIZE = HEADER_SIZE + RX_SIZE + TX_SIZE
 HEADER = struct.Struct("<8I5Q")
 MASK64 = (1 << 64) - 1
-EXIT_BYTE = b"\x1d"  # Ctrl-]
+EXIT_BYTES = (b"\x1d", b"\x1c")  # Ctrl-] or Ctrl-\\
 
 
 def read_header(memory):
@@ -95,7 +95,7 @@ def main():
     pending = bytearray()
 
     print("Waiting for Zephyr shared-memory shell...", file=sys.stderr)
-    print("Press Ctrl-] to return to Linux.", file=sys.stderr)
+    print("Press Ctrl-] or Ctrl-\\ to return to Linux.", file=sys.stderr)
 
     try:
         tty.setraw(sys.stdin.fileno())
@@ -130,7 +130,7 @@ def main():
             ready, _, _ = select.select([sys.stdin], [], [], 0.02)
             if ready:
                 data = os.read(sys.stdin.fileno(), 256)
-                if EXIT_BYTE in data:
+                if not data or any(value in data for value in EXIT_BYTES):
                     break
                 pending.extend(data)
 

@@ -15,6 +15,7 @@ interfaces instead:
 
 * A heartbeat at ``0x6e400000``.
 * A 64 KiB Zephyr log ring at ``0x6e401000``.
+* A persistent fatal-error record at ``0x6e411100``.
 * A bidirectional Zephyr shell transport at ``0x6e412000``.
 
 The complete ``0x6e400000`` through ``0x6fffffff`` AMP region must be reserved
@@ -45,13 +46,22 @@ Capture Zephyr logs independently of the interactive shell:
 
    python3 tools/vf2-zephyr-log.py
 
+The Python log reader first prints a valid persistent crash record, if
+present, and then streams the log ring. The record includes the fatal reason,
+RISC-V trap CSRs, exception PC, stack and return addresses, caller-saved
+registers, and a CRC-protected copy of the final 3584 log bytes. It remains
+available after the S7 hart stops so Linux can collect it through ``/dev/mem``.
+
 Enter the Zephyr shell through the shared-memory transport:
 
 .. code-block:: console
 
    python3 tools/vf2-zephyr-shell.py
 
-Press ``Ctrl-]`` to return to the Linux shell. Useful Zephyr commands include
+Press ``Ctrl-]`` or ``Ctrl-\\`` to return to the Linux shell. Useful Zephyr
+commands include
 ``kernel threads``, ``device list``, ``amp status``, ``amp log status``, and
-``amp log test``. Shell output and logging use separate rings, so Linux can
+``amp log test``. ``amp crash`` deliberately oopses a disposable thread to
+verify persistent crash collection without stopping the S7 hart. Shell output
+and logging use separate rings, so Linux can
 continue capturing logs while the interactive shell is active.

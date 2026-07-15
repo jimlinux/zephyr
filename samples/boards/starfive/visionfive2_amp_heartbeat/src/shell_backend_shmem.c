@@ -321,6 +321,31 @@ static int cmd_amp_log_test(const struct shell *shell, size_t argc, char **argv)
 	return 0;
 }
 
+K_THREAD_STACK_DEFINE(crash_test_stack, 1024);
+static struct k_thread crash_test_thread;
+
+static void crash_test_entry(void *arg1, void *arg2, void *arg3)
+{
+	ARG_UNUSED(arg1);
+	ARG_UNUSED(arg2);
+	ARG_UNUSED(arg3);
+
+	LOG_ERR("deliberate oops in disposable crash-test thread");
+	k_oops();
+}
+
+static int cmd_amp_crash(const struct shell *shell, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	k_thread_create(&crash_test_thread, crash_test_stack,
+			K_THREAD_STACK_SIZEOF(crash_test_stack), crash_test_entry,
+			NULL, NULL, NULL, K_PRIO_PREEMPT(0), 0, K_NO_WAIT);
+	shell_warn(shell, "started disposable crash-test thread");
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(amp_log_commands,
 	SHELL_CMD(status, NULL, "Show shared log ring status",
 		  cmd_amp_log_status),
@@ -329,6 +354,8 @@ SHELL_STATIC_SUBCMD_SET_CREATE(amp_log_commands,
 	SHELL_SUBCMD_SET_END);
 
 SHELL_STATIC_SUBCMD_SET_CREATE(amp_commands,
+	SHELL_CMD(crash, NULL, "Trigger a recoverable crash-record test",
+		  cmd_amp_crash),
 	SHELL_CMD(log, &amp_log_commands, "Shared logging commands", NULL),
 	SHELL_CMD(status, NULL, "Show AMP shared-memory status", cmd_amp_status),
 	SHELL_SUBCMD_SET_END);
